@@ -34,6 +34,7 @@ is missing.
 ./scripts/ticketing-script.sh weak
 ./scripts/ticketing-script.sh test harden
 ./scripts/ticketing-script.sh test weak
+./scripts/ticketing-script.sh test-api
 ./scripts/ticketing-script.sh status
 ./scripts/ticketing-script.sh stop
 ```
@@ -46,6 +47,12 @@ ports, filesystem, capabilities, security options, and mounts. Only one mode
 runs at a time; both publish port 8000 on all host IPv4 interfaces. From
 another device on the same network, open
 `http://<host-lan-ip>:8000/health`. `stop` preserves both SQLite volumes.
+
+`test-api` starts the hardened stack and executes business-flow checks from
+inside the API container for every API route: health and metrics, registration
+and login, event management, reservations and payment, and the admin
+reservation listing. It creates a unique test user and test reservation in
+the persisted database; the reservation is retained after the command exits.
 
 To inspect the configuration manually during a test:
 
@@ -85,6 +92,21 @@ The hardened container:
 - Drops all Linux capabilities and enables `no-new-privileges`.
 - Publishes HTTP on all host IPv4 interfaces and uses a private bridge network.
 - Provides an automatic `/health` Docker health check.
+
+## Prometheus and Grafana
+
+The hardened Compose setup also starts Prometheus and Grafana. The API exposes
+Prometheus-formatted HTTP metrics at `/metrics`; Prometheus scrapes them every
+15 seconds and retains 15 days of data. Grafana is provisioned with the
+Prometheus datasource and a Ticketing API dashboard.
+
+The helper script creates a random `GRAFANA_ADMIN_PASSWORD` in `.env` if it is
+missing or still set to the example placeholder. If starting Compose directly,
+copy `.env.example` to `.env` and replace both example secrets first. Start the
+stack with `./scripts/ticketing-script.sh harden`, then open
+`http://127.0.0.1:3000` and sign in as `admin` using the password in `.env`.
+Prometheus is available at `http://127.0.0.1:9090`. Both monitoring interfaces
+are bound to localhost and are not published to other network interfaces.
 
 Capture the script output as test evidence. Inspect the effective Compose
 configuration with:

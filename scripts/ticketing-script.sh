@@ -32,6 +32,18 @@ ensure_env() {
         sed -i "s/^SECRET_KEY=.*/SECRET_KEY=${secret}/" .env
         printf 'Replaced the example SECRET_KEY in .env.\n'
     fi
+
+    if ! grep -q '^GRAFANA_ADMIN_PASSWORD=' .env ||
+        grep -q '^GRAFANA_ADMIN_PASSWORD=replace-this-with-' .env; then
+        command -v openssl >/dev/null 2>&1 || die "Install openssl to generate a Grafana admin password."
+        grafana_password="$(openssl rand -hex 24)"
+        if grep -q '^GRAFANA_ADMIN_PASSWORD=' .env; then
+            sed -i "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=${grafana_password}/" .env
+        else
+            printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$grafana_password" >> .env
+        fi
+        printf 'Generated a local Grafana admin password in .env.\n'
+    fi
 }
 
 compose() {
@@ -193,9 +205,186 @@ run_demo() {
     printf 'PASS: weak mode was identified and hardened mode is now running.\n'
 }
 
+run_api_tests() {
+    compose "${secure_compose[@]}" exec -T api python - <<'PY'
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timedelta, timezone
+
+base_url = "http://127.0.0.1:8000"
+checks = 0
+
+
+def request(label, path, method="GET", payload=None, token=None, form=False, expected=200):
+    global checks
+    headers = {}
+    body = None
+    if payload is not None:
+        if form:
+            body = urllib.parse.urlencode(payload).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            body = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(
+        base_url + path, data=body, headers=headers, method=method
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            status, response_body = response.status, response.read()
+    except urllib.error.HTTPError as error:
+        status, response_body = error.code, error.read()
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"{label}: API request failed: {error}") from error
+
+    if status != expected:
+        raise RuntimeError(
+            f"{label}: expected HTTP {expected}, got {status}: "
+            f"{response_body.decode(errors='replace')}"
+        )
+    checks += 1
+    print(f"PASS {label} (HTTP {status})")
+    if not response_body:
+        return None
+    content = response_body.decode()
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        return content
+
+
+def event_payload(title):
+    return {
+        "title": title,
+        "date": (datetime.now(timezone.utc) + timedelta(days=14)).isoformat(),
+        "location": "API business test",
+        "price_cents": 1250,
+        "places_total": 5,
+    }
+
+
+health = request("GET /health", "/health")
+assert health == {"status": "ok"}, f"Unexpected health response: {health}"
+
+metrics = request("GET /metrics", "/metrics")
+assert "http_requests_total" in metrics, "Prometheus metrics were not exposed"
+
+email = f"api-test-{uuid.uuid4().hex}@example.com"
+password = "ApiTestPass123!"
+admin_email = os.environ.get("ADMIN_EMAIL")
+admin_password = os.environ.get("ADMIN_PASSWORD")
+if not admin_email or not admin_password:
+    raise RuntimeError("ADMIN_EMAIL and ADMIN_PASSWORD must be configured for test-api")
+
+created_user = request(
+    "POST /auth/register",
+    "/auth/register",
+    method="POST",
+    payload={"name": "API Test", "email": email, "password": password},
+    expected=201,
+)
+assert created_user["role"] == "client"
+
+user_token = request(
+    "POST /auth/login (client)",
+    "/auth/login",
+    method="POST",
+    payload={"username": email, "password": password},
+    form=True,
+)["access_token"]
+user = request("GET /auth/me", "/auth/me", token=user_token)
+assert user["email"] == email
+
+admin_token = request(
+    "POST /auth/login (admin)",
+    "/auth/login",
+    method="POST",
+    payload={"username": admin_email, "password": admin_password},
+    form=True,
+)["access_token"]
+
+events = request("GET /events", "/events")
+assert isinstance(events, list)
+event = request(
+    "POST /events",
+    "/events",
+    method="POST",
+    payload=event_payload("API test event"),
+    token=admin_token,
+    expected=201,
+)
+event_id = event["id"]
+request("GET /events/{event_id}", f"/events/{event_id}")
+updated_event = request(
+    "PATCH /events/{event_id}",
+    f"/events/{event_id}",
+    method="PATCH",
+    payload={"title": "Updated API test event"},
+    token=admin_token,
+)
+assert updated_event["title"] == "Updated API test event"
+
+reservation = request(
+    "POST /reservations",
+    "/reservations",
+    method="POST",
+    payload={"event_id": event_id, "seats": 2},
+    token=user_token,
+    expected=201,
+)
+reservation_id = reservation["id"]
+assert reservation["total_cents"] == 2500
+mine = request("GET /reservations/me", "/reservations/me", token=user_token)
+assert any(item["id"] == reservation_id for item in mine)
+request(
+    "GET /reservations/{reservation_id}",
+    f"/reservations/{reservation_id}",
+    token=user_token,
+)
+paid = request(
+    "POST /reservations/{reservation_id}/pay",
+    f"/reservations/{reservation_id}/pay",
+    method="POST",
+    payload={},
+    token=user_token,
+)
+assert paid["status"] == "confirmed" and len(paid["tickets"]) == 2
+
+admin_reservations = request(
+    "GET /admin/reservations", "/admin/reservations", token=admin_token
+)
+assert any(item["id"] == reservation_id for item in admin_reservations)
+
+disposable_event = request(
+    "POST /events (deletion fixture)",
+    "/events",
+    method="POST",
+    payload=event_payload("API test deletion fixture"),
+    token=admin_token,
+    expected=201,
+)
+request(
+    "DELETE /events/{event_id}",
+    f"/events/{disposable_event['id']}",
+    method="DELETE",
+    token=admin_token,
+    expected=204,
+)
+
+print(f"PASS: all API endpoint checks passed ({checks} requests).")
+PY
+}
+
 case "$action" in
-    start|harden|weak|test|demo|status|stop) ;;
-    *) die "Usage: $0 {harden|weak|test [harden|weak]|status|stop|demo}" ;;
+    start|harden|weak|test|test-api|demo|status|stop) ;;
+    *) die "Usage: $0 {harden|weak|test [harden|weak]|test-api|status|stop|demo}" ;;
 esac
 
 check_docker
@@ -216,6 +405,10 @@ case "$action" in
         [[ "$mode" == "harden" || "$mode" == "weak" ]] ||
             die "Usage: $0 test {harden|weak}"
         start_mode "$mode"
+        ;;
+    test-api)
+        start_mode harden
+        run_api_tests
         ;;
     status)
         compose "${secure_compose[@]}" ps
