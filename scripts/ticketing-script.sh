@@ -206,6 +206,7 @@ run_demo() {
 }
 
 run_api_tests() {
+    compose "${secure_compose[@]}" exec -T api python -m pytest app/tests -q
     compose "${secure_compose[@]}" exec -T api python - <<'PY'
 import json
 import os

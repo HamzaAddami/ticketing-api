@@ -48,11 +48,12 @@ runs at a time; both publish port 8000 on all host IPv4 interfaces. From
 another device on the same network, open
 `http://<host-lan-ip>:8000/health`. `stop` preserves both SQLite volumes.
 
-`test-api` starts the hardened stack and executes business-flow checks from
-inside the API container for every API route: health and metrics, registration
-and login, event management, reservations and payment, and the admin
-reservation listing. It creates a unique test user and test reservation in
-the persisted database; the reservation is retained after the command exits.
+`test-api` starts the hardened stack, runs the existing `app/tests` pytest
+suite inside the API container, then makes live business-flow requests to
+every API route: health and metrics, registration and login, event management,
+reservations and payment, and the admin reservation listing. The live checks
+create a unique test user and test reservation in the persisted database; the
+reservation is retained after the command exits.
 
 To inspect the configuration manually during a test:
 
