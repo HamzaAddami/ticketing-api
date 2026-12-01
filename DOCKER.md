@@ -105,9 +105,10 @@ The helper script creates a random `GRAFANA_ADMIN_PASSWORD` in `.env` if it is
 missing or still set to the example placeholder. If starting Compose directly,
 copy `.env.example` to `.env` and replace both example secrets first. Start the
 stack with `./scripts/ticketing-script.sh harden`, then open
-`http://127.0.0.1:3000` and sign in as `admin` using the password in `.env`.
-Prometheus is available at `http://127.0.0.1:9090`. Both monitoring interfaces
-are bound to localhost and are not published to other network interfaces.
+`http://<host-ip>:5000` and sign in as `admin` using the password in `.env`.
+Grafana's container port `3000` is published as host port `5000`.
+Prometheus is available at `http://<host-ip>:9090`. Both monitoring interfaces
+are published on all host IPv4 interfaces; restrict access with your firewall.
 
 Capture the script output as test evidence. Inspect the effective Compose
 configuration with:
