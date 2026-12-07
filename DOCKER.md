@@ -105,10 +105,17 @@ The helper script creates a random `GRAFANA_ADMIN_PASSWORD` in `.env` if it is
 missing or still set to the example placeholder. If starting Compose directly,
 copy `.env.example` to `.env` and replace both example secrets first. Start the
 stack with `./scripts/ticketing-script.sh harden`, then open
-`http://<host-ip>:5000` and sign in as `admin` using the password in `.env`.
+`http://<host-ip>:5000` and sign in with username `admin` and the value of
+`GRAFANA_ADMIN_PASSWORD` from `.env`. `ADMIN_EMAIL` and `ADMIN_PASSWORD` are
+the Ticketing API administrator credentials, not Grafana credentials.
 Grafana's container port `3000` is published as host port `5000`.
 Prometheus is available at `http://<host-ip>:9090`. Both monitoring interfaces
 are published on all host IPv4 interfaces; restrict access with your firewall.
+Grafana keeps its user database in the `grafana-data` volume, so changing
+`GRAFANA_ADMIN_PASSWORD` in `.env` does not reset an existing Grafana password.
+To reset it, set a new password with
+`docker exec -it ticketing-harden-grafana-1 grafana cli admin reset-admin-password '<new-password>'`
+and use that same value for `GRAFANA_ADMIN_PASSWORD` in `.env`.
 
 Capture the script output as test evidence. Inspect the effective Compose
 configuration with:
