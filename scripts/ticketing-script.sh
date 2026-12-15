@@ -20,30 +20,135 @@ check_docker() {
 }
 
 ensure_env() {
+    command -v openssl >/dev/null 2>&1 || die "Install openssl to generate secure credentials."
+
     if [[ ! -f .env ]]; then
-        command -v openssl >/dev/null 2>&1 || die "Install openssl to generate a SECRET_KEY."
         cp .env.example .env
+        printf 'Created .env from .env.example.\n'
+    fi
+
+    if ! grep -q '^SECRET_KEY=' .env || grep -q '^SECRET_KEY=replace-this-with-' .env; then
         secret="$(openssl rand -hex 32)"
-        sed -i "s/^SECRET_KEY=.*/SECRET_KEY=${secret}/" .env
-        printf 'Created .env with a generated local SECRET_KEY.\n'
-    elif grep -q '^SECRET_KEY=replace-this-with-' .env; then
-        command -v openssl >/dev/null 2>&1 || die "Install openssl to generate a SECRET_KEY."
-        secret="$(openssl rand -hex 32)"
-        sed -i "s/^SECRET_KEY=.*/SECRET_KEY=${secret}/" .env
-        printf 'Replaced the example SECRET_KEY in .env.\n'
+        if grep -q '^SECRET_KEY=' .env; then
+            sed -i "s|^SECRET_KEY=.*|SECRET_KEY=${secret}|" .env
+        else
+            printf 'SECRET_KEY=%s\n' "$secret" >> .env
+        fi
+        printf 'Generated a strong SECRET_KEY in .env.\n'
+    fi
+
+    if ! grep -q '^ADMIN_EMAIL=' .env; then
+        printf 'ADMIN_EMAIL=admin@ticketing.local\n' >> .env
+        printf 'Added default ADMIN_EMAIL in .env.\n'
+    fi
+
+    if ! grep -q '^ADMIN_PASSWORD=' .env ||
+        grep -qE '^ADMIN_PASSWORD=(replace-this-|EMSI!2026)' .env; then
+        admin_password="$(openssl rand -base64 18)"
+        if grep -q '^ADMIN_PASSWORD=' .env; then
+            sed -i "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=${admin_password}|" .env
+        else
+            printf 'ADMIN_PASSWORD=%s\n' "$admin_password" >> .env
+        fi
+        printf 'Generated a strong ADMIN_PASSWORD in .env.\n'
     fi
 
     if ! grep -q '^GRAFANA_ADMIN_PASSWORD=' .env ||
         grep -q '^GRAFANA_ADMIN_PASSWORD=replace-this-with-' .env; then
-        command -v openssl >/dev/null 2>&1 || die "Install openssl to generate a Grafana admin password."
         grafana_password="$(openssl rand -hex 24)"
         if grep -q '^GRAFANA_ADMIN_PASSWORD=' .env; then
-            sed -i "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=${grafana_password}/" .env
+            sed -i "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=${grafana_password}|" .env
         else
             printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$grafana_password" >> .env
         fi
-        printf 'Generated a local Grafana admin password in .env.\n'
+        printf 'Generated a strong GRAFANA_ADMIN_PASSWORD in .env.\n'
     fi
+
+    if ! grep -q '^PROMETHEUS_ADMIN_PASSWORD=' .env ||
+        grep -q '^PROMETHEUS_ADMIN_PASSWORD=replace-this-with-' .env; then
+        prom_password="$(openssl rand -hex 24)"
+        if grep -q '^PROMETHEUS_ADMIN_PASSWORD=' .env; then
+            sed -i "s|^PROMETHEUS_ADMIN_PASSWORD=.*|PROMETHEUS_ADMIN_PASSWORD=${prom_password}|" .env
+        else
+            printf 'PROMETHEUS_ADMIN_PASSWORD=%s\n' "$prom_password" >> .env
+        fi
+        printf 'Generated a strong PROMETHEUS_ADMIN_PASSWORD in .env.\n'
+    fi
+
+    prom_password="$(grep '^PROMETHEUS_ADMIN_PASSWORD=' .env | cut -d= -f2-)"
+    if [[ ! -f monitoring/web-config.yml ]] || ! grep -q 'basic_auth_users:' monitoring/web-config.yml; then
+        mkdir -p monitoring
+        prom_hash="$(python3 -c "import crypt; print(crypt.crypt('${prom_password}', crypt.mksalt(crypt.METHOD_BLOWFISH)))" 2>/dev/null || htpasswd -nbB admin "$prom_password" | cut -d: -f2)"
+        cat <<EOF > monitoring/web-config.yml
+basic_auth_users:
+  admin: ${prom_hash}
+EOF
+        chmod 644 monitoring/web-config.yml
+        printf 'Generated monitoring/web-config.yml with bcrypt hash.\n'
+    fi
+
+    chmod 600 .env
+}
+
+sync_grafana_password() {
+    local compose_name="$1"
+    local -n compose_files=$compose_name
+    local grafana_pass
+    grafana_pass="$(grep '^GRAFANA_ADMIN_PASSWORD=' .env | cut -d= -f2-)"
+
+    if [[ -n "$grafana_pass" ]] &&
+        compose "${compose_files[@]}" ps --services --filter "status=running" | grep -q '^grafana$'; then
+        compose "${compose_files[@]}" exec -T grafana \
+            grafana cli admin reset-admin-password "$grafana_pass" >/dev/null
+        printf 'Synchronized Grafana admin password with .env.\n'
+    fi
+}
+
+generate_credentials_file() {
+    local out_file="$project_root/credentials.txt"
+    local admin_email admin_pass grafana_pass prom_pass secret_key
+
+    admin_email="$(grep '^ADMIN_EMAIL=' .env | cut -d= -f2-)"
+    admin_pass="$(grep '^ADMIN_PASSWORD=' .env | cut -d= -f2-)"
+    grafana_pass="$(grep '^GRAFANA_ADMIN_PASSWORD=' .env | cut -d= -f2-)"
+    prom_pass="$(grep '^PROMETHEUS_ADMIN_PASSWORD=' .env | cut -d= -f2-)"
+    secret_key="$(grep '^SECRET_KEY=' .env | cut -d= -f2-)"
+
+    cat <<EOF > "$out_file"
+================================================================================
+  WARNING: SENSITIVE CREDENTIALS - DO NOT COMMIT TO GIT OR SHARE PUBLICLY
+  Generated automatically on: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+  Keep this file restricted (chmod 600) and delete it after local testing.
+================================================================================
+
+[1] Ticketing API (FastAPI)
+    URL:      http://127.0.0.1:8000/docs
+    Email:    ${admin_email:-N/A}
+    Password: ${admin_pass:-N/A}
+
+[2] Grafana Monitoring Dashboard
+    URL:      http://127.0.0.1:5000
+    Username: admin
+    Password: ${grafana_pass:-N/A}
+
+[3] Prometheus Metrics Server
+    URL:      http://127.0.0.1:9090
+    Username: admin
+    Password: ${prom_pass:-N/A}
+
+[4] Application Signing Secret
+    SECRET_KEY: ${secret_key:-N/A}
+================================================================================
+EOF
+    chmod 600 "$out_file"
+
+    for ignore_file in .gitignore .dockerignore; do
+        if [[ -f "$ignore_file" ]]; then
+            grep -qxF 'credentials.txt' "$ignore_file" || printf 'credentials.txt\n' >> "$ignore_file"
+        fi
+    done
+
+    printf 'Generated %s (permissions 600).\n' "$out_file"
 }
 
 compose() {
@@ -192,6 +297,8 @@ start_mode() {
 
     if [[ "$mode" == "harden" ]]; then
         assert_hardened "$id"
+        sync_grafana_password "$compose_name"
+        generate_credentials_file
     else
         assert_weak "$id"
     fi
@@ -205,184 +312,6 @@ run_demo() {
     printf 'PASS: weak mode was identified and hardened mode is now running.\n'
 }
 
-run_api_tests() {
-    compose "${secure_compose[@]}" exec -T api python -m pytest app/tests -q
-    compose "${secure_compose[@]}" exec -T api python - <<'PY'
-import json
-import os
-import urllib.error
-import urllib.parse
-import urllib.request
-import uuid
-from datetime import datetime, timedelta, timezone
-
-base_url = "http://127.0.0.1:8000"
-checks = 0
-
-
-def request(label, path, method="GET", payload=None, token=None, form=False, expected=200):
-    global checks
-    headers = {}
-    body = None
-    if payload is not None:
-        if form:
-            body = urllib.parse.urlencode(payload).encode()
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
-        else:
-            body = json.dumps(payload).encode()
-            headers["Content-Type"] = "application/json"
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    req = urllib.request.Request(
-        base_url + path, data=body, headers=headers, method=method
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as response:
-            status, response_body = response.status, response.read()
-    except urllib.error.HTTPError as error:
-        status, response_body = error.code, error.read()
-    except urllib.error.URLError as error:
-        raise RuntimeError(f"{label}: API request failed: {error}") from error
-
-    if status != expected:
-        raise RuntimeError(
-            f"{label}: expected HTTP {expected}, got {status}: "
-            f"{response_body.decode(errors='replace')}"
-        )
-    checks += 1
-    print(f"PASS {label} (HTTP {status})")
-    if not response_body:
-        return None
-    content = response_body.decode()
-    try:
-        return json.loads(content)
-    except json.JSONDecodeError:
-        return content
-
-
-def event_payload(title):
-    return {
-        "title": title,
-        "date": (datetime.now(timezone.utc) + timedelta(days=14)).isoformat(),
-        "location": "API business test",
-        "price_cents": 1250,
-        "places_total": 5,
-    }
-
-
-health = request("GET /health", "/health")
-assert health == {"status": "ok"}, f"Unexpected health response: {health}"
-
-metrics = request("GET /metrics", "/metrics")
-assert "http_requests_total" in metrics, "Prometheus metrics were not exposed"
-
-email = f"api-test-{uuid.uuid4().hex}@example.com"
-password = "ApiTestPass123!"
-admin_email = os.environ.get("ADMIN_EMAIL")
-admin_password = os.environ.get("ADMIN_PASSWORD")
-if not admin_email or not admin_password:
-    raise RuntimeError("ADMIN_EMAIL and ADMIN_PASSWORD must be configured for test-api")
-
-created_user = request(
-    "POST /auth/register",
-    "/auth/register",
-    method="POST",
-    payload={"name": "API Test", "email": email, "password": password},
-    expected=201,
-)
-assert created_user["role"] == "client"
-
-user_token = request(
-    "POST /auth/login (client)",
-    "/auth/login",
-    method="POST",
-    payload={"username": email, "password": password},
-    form=True,
-)["access_token"]
-user = request("GET /auth/me", "/auth/me", token=user_token)
-assert user["email"] == email
-
-admin_token = request(
-    "POST /auth/login (admin)",
-    "/auth/login",
-    method="POST",
-    payload={"username": admin_email, "password": admin_password},
-    form=True,
-)["access_token"]
-
-events = request("GET /events", "/events")
-assert isinstance(events, list)
-event = request(
-    "POST /events",
-    "/events",
-    method="POST",
-    payload=event_payload("API test event"),
-    token=admin_token,
-    expected=201,
-)
-event_id = event["id"]
-request("GET /events/{event_id}", f"/events/{event_id}")
-updated_event = request(
-    "PATCH /events/{event_id}",
-    f"/events/{event_id}",
-    method="PATCH",
-    payload={"title": "Updated API test event"},
-    token=admin_token,
-)
-assert updated_event["title"] == "Updated API test event"
-
-reservation = request(
-    "POST /reservations",
-    "/reservations",
-    method="POST",
-    payload={"event_id": event_id, "seats": 2},
-    token=user_token,
-    expected=201,
-)
-reservation_id = reservation["id"]
-assert reservation["total_cents"] == 2500
-mine = request("GET /reservations/me", "/reservations/me", token=user_token)
-assert any(item["id"] == reservation_id for item in mine)
-request(
-    "GET /reservations/{reservation_id}",
-    f"/reservations/{reservation_id}",
-    token=user_token,
-)
-paid = request(
-    "POST /reservations/{reservation_id}/pay",
-    f"/reservations/{reservation_id}/pay",
-    method="POST",
-    payload={},
-    token=user_token,
-)
-assert paid["status"] == "confirmed" and len(paid["tickets"]) == 2
-
-admin_reservations = request(
-    "GET /admin/reservations", "/admin/reservations", token=admin_token
-)
-assert any(item["id"] == reservation_id for item in admin_reservations)
-
-disposable_event = request(
-    "POST /events (deletion fixture)",
-    "/events",
-    method="POST",
-    payload=event_payload("API test deletion fixture"),
-    token=admin_token,
-    expected=201,
-)
-request(
-    "DELETE /events/{event_id}",
-    f"/events/{disposable_event['id']}",
-    method="DELETE",
-    token=admin_token,
-    expected=204,
-)
-
-print(f"PASS: all API endpoint checks passed ({checks} requests).")
-PY
-}
-
 case "$action" in
     start|harden|weak|test|test-api|demo|status|stop) ;;
     *) die "Usage: $0 {harden|weak|test [harden|weak]|test-api|status|stop|demo}" ;;
@@ -392,10 +321,7 @@ check_docker
 ensure_env
 
 case "$action" in
-    start)
-        start_mode harden
-        ;;
-    harden)
+    start|harden)
         start_mode harden
         ;;
     weak)

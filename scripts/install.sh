@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Docker, K3s (Kubernetes) and Trivy on Ubuntu/Debian.
+# Installs Docker (+ Compose v2), K3s (Kubernetes) and Trivy on Ubuntu/Debian.
 # Usage: ./install-lab.sh   (normal user with sudo rights, not root)
 set -Eeuo pipefail
 
@@ -21,11 +21,17 @@ sudo -v
 
 info "Base packages"
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl wget openssl
+sudo apt-get install -y ca-certificates curl wget openssl jq apache2-utils
 
-info "Docker"
+info "Docker & Compose v2"
 if ! command -v docker >/dev/null 2>&1; then
     sudo apt-get install -y docker.io
+fi
+# Installe le plugin Docker Compose v2 selon le nom du paquet disponible sur la distribution
+if ! docker compose version >/dev/null 2>&1; then
+    sudo apt-get install -y docker-compose-v2 2>/dev/null ||
+        sudo apt-get install -y docker-compose-plugin 2>/dev/null ||
+        die "Could not install Docker Compose v2 plugin. Install docker-compose-v2 or docker-compose-plugin manually."
 fi
 sudo systemctl enable --now docker
 sudo usermod -aG docker "$USER"
@@ -76,6 +82,7 @@ else
 fi
 
 info "Result"
+docker compose version
 kubectl get nodes
 trivy --version
-printf '\nDone. Log out and back in to use Docker without sudo.\n'
+printf '\nDone. Log out and back in (or run: newgrp docker) to use Docker without sudo.\n'

@@ -4,19 +4,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DATABASE_URL=sqlite:////app/data/app.db
 
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-RUN groupadd --system app \
-    && useradd --system --gid app --home-dir /app app \
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /app app \
     && mkdir -p /app/data \
-    && chown app:app /app/data
+    && chown 10001:10001 /app/data
 
-COPY --chown=app:app app ./app
+COPY --chown=10001:10001 app ./app
 
-USER app
+USER 10001
 
 EXPOSE 8000
 

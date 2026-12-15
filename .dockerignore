@@ -7,8 +7,13 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .env
+.env.*
+!.env.example
 data/
 *.db
 *.sqlite
 *.sqlite3
 .gitattributes
+*.log
+monitoring/web-config.yml
+credentials.txt
