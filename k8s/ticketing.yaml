@@ -112,5 +112,5 @@ spec:
     app: ticketing-api
   ports:
     - name: http
-      port: 80
+      port: 8000
       targetPort: http
