@@ -46,7 +46,7 @@ ensure_k8s_secrets() {
     local secret_key admin_email admin_password grafana_pass prom_pass prom_hash datasource_yml out_file
 
     secret_key="$(openssl rand -hex 32)"
-    admin_email="admin@ticketing.local"
+    admin_email="admin@example.com"
     admin_password="$(openssl rand -base64 18)"
     grafana_pass="$(openssl rand -hex 16)"
     prom_pass="$(openssl rand -hex 16)"

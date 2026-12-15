@@ -38,7 +38,7 @@ ensure_env() {
     fi
 
     if ! grep -q '^ADMIN_EMAIL=' .env; then
-        printf 'ADMIN_EMAIL=admin@ticketing.local\n' >> .env
+        printf 'ADMIN_EMAIL=admin@example.com\n' >> .env
         printf 'Added default ADMIN_EMAIL in .env.\n'
     fi
 
